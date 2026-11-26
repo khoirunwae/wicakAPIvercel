@@ -62,7 +62,7 @@ Aturan Grounding & Keamanan:
 """
 
 # ==============================================================================
-# 2. PREPROCESSING & TF-IDF + COSINE SIMILARITY RINGAN (TANPA SCIPY/SKLEARN)
+# 2. PREPROCESSING & TF-IDF + COSINE SIMILARITY RINGAN
 # ==============================================================================
 def tokenize_ngrams(text: str) -> list:
     if not text:
@@ -286,22 +286,9 @@ def generate_natural_reply(
     )
 
 # ==============================================================================
-# 4. ROUTES FLASK
+# 4. HANDLER TERPADU (ANTI-404 DI VERCEL REWRITE)
 # ==============================================================================
-@app.route("/", methods=["GET"])
-def serve_index():
-    index_file = ROOT_DIR / "index.html"
-    if index_file.exists():
-        return send_from_directory(str(ROOT_DIR), "index.html")
-    return jsonify({
-        "service": "Wicak PKN STAN Hybrid RAG API (Vercel)",
-        "status": "running",
-        "kb_loaded": len(KB_ENTRIES),
-    })
-
-
-@app.route("/api/health", methods=["GET"])
-def health_check():
+def _handle_health():
     return jsonify({
         "status": "ok",
         "kb_loaded": len(KB_ENTRIES),
@@ -309,8 +296,7 @@ def health_check():
     })
 
 
-@app.route("/api/chat", methods=["POST"])
-def api_chat():
+def _handle_chat():
     payload = request.get_json(silent=True) or {}
     query = str(payload.get("query", "")).strip()
     if not query:
@@ -357,3 +343,30 @@ def api_chat():
         "references": references,
         "model_used": model_used,
     })
+
+
+@app.route("/", defaults={"subpath": ""}, methods=["GET", "POST"])
+@app.route("/<path:subpath>", methods=["GET", "POST"])
+def catch_all(subpath):
+    # Cek baik dari query parameter ?path=... (hasil rewrite vercel.json) maupun path langsung
+    api_path = (request.args.get("path") or subpath or request.path).strip("/").lower()
+
+    if api_path.endswith("health"):
+        return _handle_health()
+
+    if api_path.endswith("chat"):
+        if request.method == "POST":
+            return _handle_chat()
+        return jsonify({"info": "Gunakan metode POST dengan JSON {'query': '...'} ke endpoint ini."})
+
+    # Jika diakses langsung ke /api/index tanpa ?path=
+    if api_path in ("api", "api/index"):
+        if request.method == "POST":
+            return _handle_chat()
+        return _handle_health()
+
+    index_file = ROOT_DIR / "index.html"
+    if index_file.exists():
+        return send_from_directory(str(ROOT_DIR), "index.html")
+
+    return _handle_health()
