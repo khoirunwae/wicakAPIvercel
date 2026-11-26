@@ -103,9 +103,107 @@
     function openPasalModal(k){const p=PASAL_MAP[k];if(!p)return;document.getElementById("pasalModalDoc").textContent=p.dokumen_lengkap||p.dokumen;document.getElementById("pasalModalTitle").textContent=p.referensi||k;document.getElementById("pasalModalBody").textContent=p.jawaban;document.getElementById("pasalModal").showModal();}
     function openContactModal(){document.getElementById("contactModalBody").innerHTML=CONTACTS.map(c=>`<div class="rounded-2xl border border-slate-200 p-3 bg-slate-50"><div class="font-bold text-xs text-[#0f2b5b]">${esc(c.unit)}</div><div class="text-[11px] text-slate-500 mt-0.5">${esc(c.detail)}</div><ul class="mt-2 space-y-1 text-xs">${c.items.map(i=>`<li>• ${esc(i)}</li>`).join("")}</ul></div>`).join("");document.getElementById("contactModal").showModal();}
     function addMsg(role,html){const b=document.getElementById("chatMessages"),d=document.createElement("div");d.className=role==="user"?"flex justify-end":"flex items-start gap-2.5";d.innerHTML=role==="user"?`<div class="max-w-[82%] bg-[#0f2b5b] text-white px-4 py-2.5 rounded-2xl rounded-tr-sm text-sm">${html}</div>`:`<img src="${MASCOT_URI}" class="w-8 h-8 rounded-full border border-amber-400 bg-white shrink-0"/><div class="max-w-[85%] bg-white border border-slate-200 px-4 py-3 rounded-2xl rounded-tl-sm text-sm text-slate-700 leading-relaxed">${html}</div>`;b.appendChild(d);b.scrollTop=b.scrollHeight;return d;}
-    function ask(q){q=(q||"").trim();if(!q)return;addMsg("user",esc(q));const s=q.toLowerCase();if(/^(halo|hai|hello|hi|assalamu|selamat pagi|selamat siang|selamat sore|selamat malam|permisi)\b/.test(s)&&s.split(/\s+/).length<=5){addMsg("bot","Halo! Saya Wicak, asisten informasi PKN STAN. Silakan tanya soal peraturan kampus, SPMB, perpustakaan, penerbitan, jurnal, atau sewa gedung.");return;}if(/\b(terima kasih|makasih|thanks|trims)\b/.test(s)&&s.split(/\s+/).length<=6){addMsg("bot","Sama-sama! Kalau ada pertanyaan lain seputar PKN STAN, langsung ketik saja ya.");return;}if(OUT_OF_SCOPE_RE.test(q)){addMsg("bot","Maaf, pertanyaan itu di luar cakupan informasi PKN STAN. Silakan tanyakan seputar peraturan, SPMB, perpustakaan, penerbitan, jurnal, PPID, atau sewa gedung PKN STAN.");return;}const qv=vec(norm(q));const sc=KB_DATA.map((d,i)=>{let r=sim(qv,DVECS[i]),b=r*(d.tipe==="curated"?1.38:1)*(Array.isArray(d.profil)&&d.profil.includes(activeProfile)?1.06:1);return{item:d,r,b};}).sort((a,b)=>b.b-a.b);const top=sc[0];if(top&&top.r>=0.12){const it=top.item;let ps=Array.isArray(it.ref_pasals)?[...it.ref_pasals]:[];if(it.tipe!=="curated"){const m=(it.referensi||"").match(/Pasal\s+\d+[A-Za-z]?/);if(m)ps.push(`${it.dokumen} ${m[0]}`);}const pBtns=ps.filter(k=>PASAL_MAP[k]).map(k=>`<button onclick="openPasalModal('${esc(k)}')" class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#0f2b5b] border border-blue-200 text-[11px] font-semibold">Lihat ${esc(k)} ↗</button>`).join("");const wBtns=(it.source_links||[]).map(l=>`<a href="${esc(l.url)}" target="_blank" rel="noopener" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 text-[11px] font-semibold">${esc(l.label)} ↗</a>`).join("");addMsg("bot",`<div>${esc(it.jawaban).replace(/\n/g,"<br>")}</div><div class="mt-2.5 pt-2 border-t border-slate-100 text-[11px] text-slate-500"><b>Referensi:</b> ${esc(it.dokumen)} — ${esc(it.referensi||it.kategori)}<div class="flex flex-wrap gap-1.5 mt-1.5">${pBtns}${wBtns}</div></div><div class="mt-2 text-[10px] text-emerald-700 font-semibold">Cosine: ${Math.round(top.r*100)}%</div>`);}else{const sugs=sc.filter(x=>x.item.tipe==="curated"&&x.r>=0.04).slice(0,3).map(x=>x.item.pertanyaan);const d=addMsg("bot",`<div>Maaf, saya belum menemukan jawaban pasti. Coba kata kunci lain atau pilih saran di bawah:</div><div class="flex flex-wrap gap-1.5 mt-2">${sugs.map(sg=>`<button class="sg-btn px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-blue-50 text-[11px] text-left">${esc(sg)}</button>`).join("")}</div>`);d.querySelectorAll(".sg-btn").forEach(b=>b.onclick=()=>ask(b.textContent));}}
+    let chatHistory = [];
+    const KB_BY_ID = new Map(KB_DATA.map(d => [d.id, d]));
+
+    function formatReply(text) {
+      return esc(text)
+        .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+        .replace(/`([^`]+)`/g, "<code class=\"px-1 py-0.5 bg-slate-100 rounded text-xs\">$1</code>")
+        .replace(/\n/g, "<br>");
+    }
+
+    async function ask(q) {
+      q = (q || "").trim();
+      if (!q) return;
+      addMsg("user", esc(q));
+
+      const loadingEl = addMsg("bot", `<span class="text-slate-400 italic">Wicak sedang menyusun jawaban...</span>`);
+      const inputEl = document.getElementById("chatInput");
+      if (inputEl) inputEl.disabled = true;
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query: q,
+            profile: activeProfile === "civitas" ? "Civitas Akademika" : "Masyarakat Umum",
+            history: chatHistory
+          })
+        });
+
+        const data = await res.json();
+        loadingEl.remove();
+
+        if (!res.ok || data.error) {
+          addMsg("bot", `<span class="text-rose-600">Maaf, terjadi kendala server: ${esc(data.error || res.statusText)}</span>`);
+          return;
+        }
+
+        const replyText = data.reply || "Maaf, saya belum bisa menjawab saat ini.";
+        chatHistory.push({ role: "user", content: q });
+        chatHistory.push({ role: "assistant", content: replyText });
+
+        const refs = Array.isArray(data.references) ? data.references : [];
+        const pasalKeys = new Set();
+        const webLinksMap = new Map();
+
+        refs.forEach(ref => {
+          const origItem = KB_BY_ID.get(ref.id);
+          if (origItem) {
+            if (Array.isArray(origItem.ref_pasals)) {
+              origItem.ref_pasals.forEach(p => {
+                const key = typeof p === "string" ? p : `${p.dokumen} ${p.pasal}`;
+                if (PASAL_MAP[key]) pasalKeys.add(key);
+              });
+            }
+            if (origItem.tipe !== "curated") {
+              const m = (origItem.referensi || "").match(/Pasal\s+\d+[A-Za-z]?/);
+              if (m) {
+                const key = `${origItem.dokumen} ${m[0]}`;
+                if (PASAL_MAP[key]) pasalKeys.add(key);
+              }
+            }
+            if (Array.isArray(origItem.source_links)) {
+              origItem.source_links.forEach(l => {
+                if (l && l.url && !webLinksMap.has(l.url)) webLinksMap.set(l.url, l.label || l.url);
+              });
+            }
+          }
+        });
+
+        const pBtns = [...pasalKeys].slice(0, 4).map(k =>
+          `<button onclick="openPasalModal('${esc(k)}')" class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#0f2b5b] border border-blue-200 text-[11px] font-semibold">Lihat ${esc(k)} ↗</button>`
+        ).join("");
+
+        const wBtns = [...webLinksMap.entries()].slice(0, 4).map(([url, label]) =>
+          `<a href="${esc(url)}" target="_blank" rel="noopener" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 text-[11px] font-semibold">${esc(label)} ↗</a>`
+        ).join("");
+
+        const topRef = refs[0];
+        const refFooter = (pBtns || wBtns || topRef)
+          ? `<div class="mt-2.5 pt-2 border-t border-slate-100 text-[11px] text-slate-500">${topRef ? `<b>Referensi utama:</b> ${esc(topRef.sumber)} — ${esc(topRef.judul)}` : ""}<div class="flex flex-wrap gap-1.5 mt-1.5">${pBtns}${wBtns}</div></div>`
+          : "";
+
+        const metaBadge = topRef
+          ? `<div class="mt-2 text-[10px] text-emerald-700 font-semibold">TF-IDF Top Match: ${Math.round((topRef.score || 0) * 100)}% • ${esc(data.model_used || "Gemini API")}</div>`
+          : `<div class="mt-2 text-[10px] text-slate-400 font-semibold">${esc(data.model_used || "Gemini API")}</div>`;
+
+        addMsg("bot", `<div>${formatReply(replyText)}</div>${refFooter}${metaBadge}`);
+      } catch (err) {
+        loadingEl.remove();
+        addMsg("bot", `<span class="text-rose-600">Gagal terhubung ke server /api/chat. Pastikan halaman ini dibuka dari URL Vercel Anda.</span>`);
+      } finally {
+        if (inputEl) {
+          inputEl.disabled = false;
+          inputEl.focus();
+        }
+      }
+    }
+
     function renderCards(){const sorted=[...HELP_CARDS].sort((a,b)=>(a.profiles[0]===activeProfile?0:1)-(b.profiles[0]===activeProfile?0:1));const box=document.getElementById("helpCards");box.innerHTML=sorted.map(c=>`<div class="bg-white rounded-2xl border border-slate-200 p-4"><div class="font-bold text-xs text-[#0f2b5b]">${esc(c.title)}</div><div class="text-[11px] text-slate-500 mt-0.5">${esc(c.desc)}</div><div class="flex flex-wrap gap-1.5 mt-2">${c.chips.map(ch=>`<button class="hc px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-[#0f2b5b] hover:text-white text-[11px] text-left transition">${esc(ch)}</button>`).join("")}</div></div>`).join("");box.querySelectorAll(".hc").forEach(b=>b.onclick=()=>ask(b.textContent));}
-    function resetChat(){document.getElementById("chatMessages").innerHTML="";addMsg("bot","Halo! Saya Wicak, asisten informasi PKN STAN. Pilih topik di sebelah kiri atau ketik pertanyaanmu di bawah ya.");}
+    function resetChat(){chatHistory=[];document.getElementById("chatMessages").innerHTML="";addMsg("bot","Halo! Saya Wicak, asisten informasi PKN STAN. Pilih topik di sebelah kiri atau ketik pertanyaanmu di bawah ya.");}
     document.querySelectorAll(".profile-pill").forEach(btn=>btn.onclick=()=>{activeProfile=btn.dataset.profile;document.querySelectorAll(".profile-pill").forEach(b=>{b.classList.remove("active","bg-white","text-[#0f2b5b]");b.classList.add("bg-white/10","text-white");});btn.classList.add("active");btn.classList.remove("bg-white/10","text-white");renderCards();});
     document.getElementById("chatForm").onsubmit=e=>{e.preventDefault();const i=document.getElementById("chatInput");ask(i.value);i.value="";};
     renderCards();resetChat();
